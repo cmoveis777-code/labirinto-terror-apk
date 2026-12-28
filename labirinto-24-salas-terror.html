@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Labirinto das 24 Salas - Terror FPS</title>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: #040507; color: #f3f4f6; font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden; touch-action: none;
+    }
+    #view { display: block; width: 100vw; height: 100vh; }
+    .hud {
+      position: fixed; top: 10px; left: 10px; right: 10px;
+      display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between;
+      pointer-events: none; font-size: 12px; font-weight: 700;
+    }
+    .pill {
+      background: rgba(10,12,18,.78); border: 1px solid rgba(255,255,255,.15);
+      padding: 5px 9px; border-radius: 9px; text-shadow: 0 2px 4px #000;
+    }
+    .msg {
+      position: fixed; top: 48px; left: 50%; transform: translateX(-50%);
+      background: rgba(127,29,29,.88); border: 1px solid rgba(254,202,202,.35);
+      padding: 6px 14px; border-radius: 999px; font-size: 12px; font-weight: 700;
+      opacity: 0; transition: opacity .2s; pointer-events: none; white-space: nowrap;
+    }
+    .msg.show { opacity: 1; }
+    .controls {
+      position: fixed; bottom: 14px; left: 14px; right: 14px;
+      display: flex; justify-content: space-between; align-items: flex-end; pointer-events: none;
+    }
+    .pad { display: grid; grid-template-columns: repeat(3, 52px); gap: 5px; pointer-events: auto; }
+    .actions { display: grid; grid-template-columns: repeat(2, 74px); gap: 7px; pointer-events: auto; }
+    .btn {
+      width: 52px; height: 52px; border-radius: 13px;
+      border: 1px solid rgba(255,255,255,.22); background: rgba(17,20,28,.8);
+      color: #fff; font-weight: 800; font-size: 15px; display: grid; place-items: center;
+    }
+    .actions .btn { width: 74px; height: 48px; font-size: 11px; }
+    .btn:active, .btn.active { background: rgba(220,38,38,.82); transform: scale(.95); }
+    .overlay {
+      position: fixed; inset: 0; display: none; flex-direction: column;
+      align-items: center; justify-content: center; gap: 12px; padding: 24px;
+      background: rgba(4,5,8,.9); text-align: center;
+    }
+    .overlay.show { display: flex; }
+    .overlay button {
+      padding: 12px 22px; border-radius: 12px; border: 0;
+      background: #dc2626; color: #fff; font-weight: 800; font-size: 15px; cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="view"></canvas>
+
+  <div class="hud">
+    <div class="pill" id="hKeys">Chaves: 0/4</div>
+    <div class="pill" id="hBat">Lanterna: 100%</div>
+    <div class="pill" id="hStam">Fôlego: 100%</div>
+    <div class="pill" id="hRoom">Sala: 1/24</div>
+    <div class="pill" id="hThreat">Seguro</div>
+  </div>
+  <div class="msg" id="msg"></div>
+
+  <div class="controls">
+    <div class="pad">
+      <div></div><button class="btn" id="bFwd">▲</button><div></div>
+      <button class="btn" id="bLeft">◀</button><button class="btn" id="bBack">▼</button><button class="btn" id="bRight">▶</button>
+    </div>
+    <div class="actions">
+      <button class="btn" id="bRun">CORRER</button>
+      <button class="btn" id="bTorch">LUZ</button>
+      <button class="btn" id="bUse">USAR</button>
+      <button class="btn" id="bMap">RADAR</button>
+    </div>
+  </div>
+
+  <div class="overlay" id="overlay">
+    <h2 id="ovTitle">Fim de jogo</h2>
+    <p id="ovSub">Encontre as 4 chaves para abrir a porta final.</p>
+    <button id="bRestart">Jogar novamente</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('view');
+    const ctx = canvas.getContext('2d');
+    const hKeys = document.getElementById('hKeys');
+    const hBat = document.getElementById('hBat');
+    const hStam = document.getElementById('hStam');
+    const hRoom = document.getElementById('hRoom');
+    const hThreat = document.getElementById('hThreat');
+    const msgEl = document.getElementById('msg');
+    const overlay = document.getElementById('overlay');
+    const ovTitle = document.getElementById('ovTitle');
+    const ovSub = document.getElementById('ovSub');
+
+    const SIZE = 41;
+    let map, rooms, game, audioCtx, msgTimer = 0, stepTick = 0, radarOn = false;
+
+    function showMsg(text, time = 1500) {
+      msgEl.textContent = text;
+      msgEl.classList.add('show');
+      msgTimer = time;
+    }
+
+    function sfx(freq, dur, type = 'sine', vol = 0.05) {
+      try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = type; o.frequency.value = freq; g.gain.value = vol;
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(); o.stop(audioCtx.currentTime + dur);
+      } catch (_) {}
+    }
+
+    function buildMaze24Rooms() {
+      map = Array.from({ length: SIZE }, () => Array(SIZE).fill(1));
+      rooms = [];
+
+      const cols = 6, rows = 4;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x0 = 2 + c * 6;
+          const y0 = 2 + r * 9;
+          const w = 4, h = 6;
+          for (let y = y0; y < y0 + h; y++) {
+            for (let x = x0; x < x0 + w; x++) {
+              map[y][x] = 0;
+            }
+          }
+          rooms.push({
+            id: r * cols + c + 1,
+            cx: x0 + w / 2,
+            cy: y0 + h / 2,
+            x0, y0, x1: x0 + w - 1, y1: y0 + h - 1
+          });
+        }
+      }
+
+      for (let i = 0; i < rooms.length; i++) {
+        const r = Math.floor(i / cols), c = i % cols;
+        const a = rooms[i];
+        if (c + 1 < cols) {
+          const b = rooms[i + 1];
+          const y = Math.floor((a.cy + b.cy) / 2);
+          for (let x = a.x1; x <= b.x0; x++) map[y][x] = 0;
+        }
+        if (r + 1 < rows) {
+          const b = rooms[i + cols];
+          const x = Math.floor((a.cx + b.cx) / 2);
+          for (let y = a.y1; y <= b.y0; y++) map[y][x] = 0;
+        }
+      }
+
+      const exitRoom = rooms[rooms.length - 1];
+      map[exitRoom.y0][Math.floor((exitRoom.x0 + exitRoom.x1) / 2)] = 2;
+      return exitRoom;
+    }
+
+    function resize() {
+      canvas.width = Math.max(320, Math.floor(window.innerWidth * 0.52));
+      canvas.height = Math.max(200, Math.floor(window.innerHeight * 0.52));
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    const ctrl = { fwd: false, back: false, left: false, right: false, run: false };
+
+    function resetGame() {
+      const exitRoom = buildMaze24Rooms();
+      const start = rooms[0];
+
+      const keyRooms = [rooms[4], rooms[9], rooms[15], rooms[20]];
+      const items = keyRooms.map((rm, idx) => ({
+        kind: 'key', label: `Chave ${idx + 1}`, x: rm.cx, y: rm.cy, taken: false
+      }));
+
+      for (let i = 1; i < rooms.length - 1; i += 2) {
+        const rm = rooms[i];
+        const isBat = i % 4 === 1;
+        items.push({
+          kind: isBat ? 'battery' : 'stamina',
+          label: isBat ? 'Pilha' : 'Adrenalina',
+          x: rm.cx + 0.7, y: rm.cy - 0.6, taken: false
+        });
+      }
+
+      const monsterRooms = [rooms[7], rooms[13], rooms[18]];
+      const monsters = monsterRooms.map((rm, i) => ({
+        x: rm.cx, y: rm.cy, speed: 0.017 + i * 0.0025, alert: false
+      }));
+
+      game = {
+        px: start.cx, py: start.cy, angle: 0,
+        keys: 0, totalKeys: 4,
+        torchOn: true, battery: 100, stamina: 100,
+        doorOpen: false, ended: false,
+        exitPos: { x: Math.floor((exitRoom.x0 + exitRoom.x1) / 2) + 0.5, y: exitRoom.y0 + 0.5 },
+        items, monsters
+      };
+      overlay.classList.remove('show');
+      showMsg('Ache 4 chaves e abra a porta final na Sala 24.', 2400);
+    }
+
+    function bindHold(id, key) {
+      const el = document.getElementById(id);
+      const on = (e) => { e.preventDefault(); ctrl[key] = true; el.classList.add('active'); };
+      const off = (e) => { e.preventDefault(); ctrl[key] = false; el.classList.remove('active'); };
+      el.addEventListener('pointerdown', on);
+      el.addEventListener('pointerup', off);
+      el.addEventListener('pointercancel', off);
+      el.addEventListener('pointerleave', off);
+    }
+    bindHold('bFwd', 'fwd'); bindHold('bBack', 'back');
+    bindHold('bLeft', 'left'); bindHold('bRight', 'right');
+    bindHold('bRun', 'run');
+
+    document.getElementById('bTorch').addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (game.battery > 0) game.torchOn = !game.torchOn;
+      sfx(game.torchOn ? 820 : 300, 0.05, 'triangle', 0.04);
+    });
+    document.getElementById('bMap').addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      radarOn = !radarOn;
+      showMsg(radarOn ? 'Radar ligado' : 'Radar desligado', 900);
+    });
+    document.getElementById('bUse').addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      interact();
+    });
+
+    function interact() {
+      const dExit = Math.hypot(game.px - game.exitPos.x, game.py - game.exitPos.y);
+      if (dExit < 1.8) {
+        if (game.keys >= game.totalKeys) {
+          game.doorOpen = true;
+          game.ended = true;
+          ovTitle.textContent = 'Você escapou do labirinto!';
+          ovSub.textContent = 'Porta final aberta com as 4 chaves.';
+          sfx(980, 0.35, 'triangle', 0.08);
+          overlay.classList.add('show');
+        } else {
+          showMsg(`Porta trancada! Faltam ${game.totalKeys - game.keys} chave(s).`);
+          sfx(180, 0.14, 'sawtooth', 0.06);
+        }
+      }
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'KeyW' || e.code === 'ArrowUp') ctrl.fwd = true;
+      if (e.code === 'KeyS' || e.code === 'ArrowDown') ctrl.back = true;
+      if (e.code === 'KeyA' || e.code === 'ArrowLeft') ctrl.left = true;
+      if (e.code === 'KeyD' || e.code === 'ArrowRight') ctrl.right = true;
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') ctrl.run = true;
+      if (e.code === 'KeyF') { if (game.battery > 0) game.torchOn = !game.torchOn; }
+      if (e.code === 'KeyM') radarOn = !radarOn;
+      if (e.code === 'KeyE' || e.code === 'Space') interact();
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'KeyW' || e.code === 'ArrowUp') ctrl.fwd = false;
+      if (e.code === 'KeyS' || e.code === 'ArrowDown') ctrl.back = false;
+      if (e.code === 'KeyA' || e.code === 'ArrowLeft') ctrl.left = false;
+      if (e.code === 'KeyD' || e.code === 'ArrowRight') ctrl.right = false;
+      if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') ctrl.run = false;
+    });
+
+    function cellAt(x, y) {
+      const mx = Math.floor(x), my = Math.floor(y);
+      if (!map[my] || map[my][mx] === undefined) return 1;
+      return map[my][mx];
+    }
+    function blocked(x, y) {
+      const v = cellAt(x, y);
+      return v === 1 || v === 2;
+    }
+
+    function currentRoomId() {
+      for (const rm of rooms) {
+        if (game.px >= rm.x0 && game.px <= rm.x1 + 1 && game.py >= rm.y0 && game.py <= rm.y1 + 1) return rm.id;
+      }
+      return 'Corredor';
+    }
+
+    function update() {
+      if (game.ended) return;
+
+      if (msgTimer > 0) {
+        msgTimer -= 16;
+        if (msgTimer <= 0) msgEl.classList.remove('show');
+      }
+
+      const rot = 0.048;
+      if (ctrl.left) game.angle -= rot;
+      if (ctrl.right) game.angle += rot;
+
+      const moving = ctrl.fwd || ctrl.back;
+      const running = ctrl.run && moving && game.stamina > 2;
+      const speed = running ? 0.092 : 0.055;
+
+      if (running) game.stamina = Math.max(0, game.stamina - 0.55);
+      else game.stamina = Math.min(100, game.stamina + 0.22);
+
+      let dx = 0, dy = 0;
+      if (ctrl.fwd) { dx += Math.cos(game.angle) * speed; dy += Math.sin(game.angle) * speed; }
+      if (ctrl.back) { dx -= Math.cos(game.angle) * speed * 0.7; dy -= Math.sin(game.angle) * speed * 0.7; }
+
+      if (!blocked(game.px + dx * 3.2, game.py)) game.px += dx;
+      if (!blocked(game.px, game.py + dy * 3.2)) game.py += dy;
+
+      if (moving && ++stepTick % (running ? 13 : 21) === 0) {
+        sfx(running ? 140 : 105, 0.04, 'triangle', 0.03);
+      }
+
+      if (game.torchOn && game.battery > 0) {
+        game.battery = Math.max(0, game.battery - 0.025);
+        if (game.battery === 0) game.torchOn = false;
+      }
+
+      for (const it of game.items) {
+        if (!it.taken && Math.hypot(it.x - game.px, it.y - game.py) < 0.7) {
+          it.taken = true;
+          if (it.kind === 'key') {
+            game.keys++;
+            sfx(740, 0.16, 'sine', 0.07);
+            showMsg(`Pegou ${it.label} (${game.keys}/${game.totalKeys})`);
+          } else if (it.kind === 'battery') {
+            game.battery = Math.min(100, game.battery + 45);
+            sfx(520, 0.1, 'triangle', 0.05);
+            showMsg('+45% bateria da lanterna');
+          } else {
+            game.stamina = Math.min(100, game.stamina + 55);
+            sfx(600, 0.1, 'sine', 0.05);
+            showMsg('+Fôlego recuperado');
+          }
+        }
+      }
+
+      if (Math.hypot(game.px - game.exitPos.x, game.py - game.exitPos.y) < 1.35 && game.keys >= game.totalKeys) {
+        interact();
+      }
+
+      let minDist = 99;
+      for (const m of game.monsters) {
+        const dist = Math.hypot(game.px - m.x, game.py - m.y);
+        if (dist < minDist) minDist = dist;
+        const sense = game.torchOn ? 8.5 : 5.0;
+        m.alert = dist < sense;
+        const sp = m.alert ? m.speed * 1.32 : m.speed * 0.65;
+        const tx = m.alert ? game.px : m.x + Math.cos(performance.now() * 0.0005 + m.speed * 100);
+        const ty = m.alert ? game.py : m.y + Math.sin(performance.now() * 0.0005 + m.speed * 100);
+        const ang = Math.atan2(ty - m.y, tx - m.x);
+        const mx = m.x + Math.cos(ang) * sp;
+        const my = m.y + Math.sin(ang) * sp;
+        if (!blocked(mx, m.y)) m.x = mx;
+        if (!blocked(m.x, my)) m.y = my;
+
+        if (dist < 0.55) {
+          game.ended = true;
+          ovTitle.textContent = 'Um monstro te pegou';
+          ovSub.textContent = `Você coletou ${game.keys}/${game.totalKeys} chaves.`;
+          sfx(68, 0.4, 'sawtooth', 0.12);
+          overlay.classList.add('show');
+          return;
+        }
+      }
+
+      hKeys.textContent = `Chaves: ${game.keys}/${game.totalKeys}`;
+      hBat.textContent = `Lanterna: ${Math.ceil(game.battery)}%`;
+      hStam.textContent = `Fôlego: ${Math.ceil(game.stamina)}%`;
+      const rm = currentRoomId();
+      hRoom.textContent = rm === 'Corredor' ? 'Corredor' : `Sala: ${rm}/24`;
+      hThreat.textContent = minDist < 3.2 ? 'PERIGO!' : minDist < 6.5 ? 'Perto' : 'Seguro';
+      hThreat.style.color = minDist < 3.2 ? '#f87171' : minDist < 6.5 ? '#fbbf24' : '#86efac';
+    }
+
+    function render() {
+      const w = canvas.width, h = canvas.height;
+      ctx.fillStyle = '#07090e'; ctx.fillRect(0, 0, w, h / 2);
+      ctx.fillStyle = '#131110'; ctx.fillRect(0, h / 2, w, h / 2);
+
+      const fov = Math.PI / 3;
+      const zBuf = new Array(w);
+
+      for (let i = 0; i < w; i++) {
+        const ra = game.angle - fov / 2 + (i / w) * fov;
+        const ex = Math.cos(ra), ey = Math.sin(ra);
+        let dist = 0, tile = 0;
+        while (dist < 14) {
+          dist += 0.06;
+          tile = cellAt(game.px + ex * dist, game.py + ey * dist);
+          if (tile !== 0) break;
+        }
+        const cd = dist * Math.cos(ra - game.angle);
+        zBuf[i] = cd;
+        const wh = Math.min(h * 1.5, h / (cd || 0.05));
+        const boost = game.torchOn ? 1 : 0.32;
+        const shade = Math.max(0, Math.min(1, (1 - cd / 10.5) * boost));
+
+        if (tile === 2) {
+          const g = Math.floor(shade * 220);
+          ctx.fillStyle = game.keys >= game.totalKeys ? `rgb(34, ${g}, 94)` : `rgb(${g}, 38, 38)`;
+        } else {
+          const c = Math.floor(shade * 165);
+          ctx.fillStyle = `rgb(${c}, ${Math.floor(c * 0.94)}, ${Math.floor(c * 0.88)})`;
+        }
+        ctx.fillRect(i, (h - wh) / 2, 1, wh);
+      }
+
+      const sprites = [
+        ...game.items.filter(it => !it.taken).map(it => ({
+          x: it.x, y: it.y,
+          color: it.kind === 'key' ? '#facc15' : it.kind === 'battery' ? '#38bdf8' : '#4ade80',
+          size: it.kind === 'key' ? 0.45 : 0.32
+        })),
+        ...game.monsters.map(m => ({ x: m.x, y: m.y, color: '#ef4444', size: 0.95 }))
+      ].sort((a, b) => Math.hypot(b.x - game.px, b.y - game.py) - Math.hypot(a.x - game.px, a.y - game.py));
+
+      for (const sp of sprites) {
+        const dx = sp.x - game.px, dy = sp.y - game.py;
+        const dist = Math.hypot(dx, dy);
+        let sa = Math.atan2(dy, dx) - game.angle;
+        while (sa > Math.PI) sa -= Math.PI * 2;
+        while (sa < -Math.PI) sa += Math.PI * 2;
+        if (Math.abs(sa) < fov * 0.65 && dist > 0.25) {
+          const sx = (0.5 + sa / fov) * w;
+          const sh = (h / dist) * sp.size;
+          const sw = sh * 0.65;
+          const mid = Math.floor(sx);
+          if (mid >= 0 && mid < w && dist < zBuf[mid]) {
+            ctx.globalAlpha = Math.max(0.18, Math.min(1, (1 - dist / 10) * (game.torchOn ? 1 : 0.55)));
+            ctx.fillStyle = sp.color;
+            ctx.fillRect(sx - sw / 2, (h - sh) / 2, sw, sh);
+            ctx.globalAlpha = 1;
+          }
+        }
+      }
+
+      const rad = ctx.createRadialGradient(w / 2, h / 2, w * 0.16, w / 2, h / 2, w * 0.62);
+      rad.addColorStop(0, 'rgba(0,0,0,0)');
+      rad.addColorStop(1, game.torchOn ? 'rgba(0,0,0,0.72)' : 'rgba(0,0,0,0.94)');
+      ctx.fillStyle = rad;
+      ctx.fillRect(0, 0, w, h);
+
+      if (radarOn) {
+        const s = 3;
+        const ox = w - SIZE * s - 8, oy = 34;
+        ctx.fillStyle = 'rgba(0,0,0,0.72)';
+        ctx.fillRect(ox - 2, oy - 2, SIZE * s + 4, SIZE * s + 4);
+        for (let y = 0; y < SIZE; y++) {
+          for (let x = 0; x < SIZE; x++) {
+            const v = map[y][x];
+            if (v === 1) ctx.fillStyle = '#334155';
+            else if (v === 2) ctx.fillStyle = '#22c55e';
+            else continue;
+            ctx.fillRect(ox + x * s, oy + y * s, s, s);
+          }
+        }
+        ctx.fillStyle = '#facc15';
+        for (const it of game.items) if (!it.taken && it.kind === 'key') ctx.fillRect(ox + it.x * s - 1, oy + it.y * s - 1, 3, 3);
+        ctx.fillStyle = '#ef4444';
+        for (const m of game.monsters) ctx.fillRect(ox + m.x * s - 1, oy + m.y * s - 1, 3, 3);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(ox + game.px * s - 2, oy + game.py * s - 2, 4, 4);
+      }
+    }
+
+    function loop() {
+      update();
+      render();
+      requestAnimationFrame(loop);
+    }
+
+    document.getElementById('bRestart').addEventListener('click', resetGame);
+    resetGame();
+    loop();
+  </script>
+</body>
+</html>
